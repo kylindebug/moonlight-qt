@@ -516,17 +516,25 @@ NvHTTP::openConnection(QUrl baseUrl,
 #endif
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
-    // Use fine-grained idle timeouts to avoid calling QNetworkAccessManager::clearAccessCache(),
-    // which tears down the NAM's global thread each time. We must not keep persistent connections
-    // or GFE will puke.
     request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
 #endif
+
+    // A cached connection could carry a certificate accepted for a previous request.
+    // Force a fresh TLS handshake when checking an exact certificate.
+    if (!pinnedCert.isNull()) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, -1);
+#else
+        m_Nam->clearConnectionCache();
+#endif
+    }
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
     QNetworkReply* reply = m_Nam->get(request);
     bool certificateMismatch = false;
+    QMetaObject::Connection pinConnection;
     if (!pinnedCert.isNull()) {
-        connect(reply, &QNetworkReply::encrypted, reply, [&]() {
+        pinConnection = connect(reply, &QNetworkReply::encrypted, reply, [&]() {
             if (reply->sslConfiguration().peerCertificate() != pinnedCert) {
                 certificateMismatch = true;
                 reply->abort();
@@ -560,6 +568,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     m_Nam->clearAccessCache();
 #endif
     disconnect(sslErrorsConnection);
+    disconnect(pinConnection);
 
     if (certificateMismatch || (!pinnedCert.isNull() && reply->error() == QNetworkReply::NoError &&
                                 reply->sslConfiguration().peerCertificate() != pinnedCert)) {
