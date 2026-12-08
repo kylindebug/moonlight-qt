@@ -247,6 +247,7 @@ public:
 signals:
     void computerStateChanged(NvComputer* computer);
 
+    void pairingPrompt(NvComputer* computer, QString code, bool hostApproval);
     void pairingCompleted(NvComputer* computer, QString error);
 
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);

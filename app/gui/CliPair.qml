@@ -8,8 +8,14 @@ Item {
         stageLabel.text = qsTr("Establishing connection to PC...")
     }
 
-    function onPairing(pcName, pin) {
-        stageLabel.text = qsTr("Pairing... Please enter '%1' on %2.").arg(pin).arg(pcName)
+    function onPairing(pcName, code, hostApproval) {
+        if (code.length === 0) {
+            stageLabel.text = qsTr("Checking how %1 accepts new devices…").arg(pcName)
+        } else if (hostApproval) {
+            stageLabel.text = qsTr("Check that %1 shows %2, then select Allow on the host within one minute.").arg(pcName).arg(code)
+        } else {
+            stageLabel.text = qsTr("Pairing... Please enter '%1' on %2.").arg(code).arg(pcName)
+        }
     }
 
     function onFailed(message) {

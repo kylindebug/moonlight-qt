@@ -2,6 +2,16 @@
 
 [Moonlight PC](https://moonlight-stream.org) is an open source PC client for NVIDIA GameStream and [Sunshine](https://github.com/LizardByte/Sunshine).
 
+## Host-confirmed pairing in this fork
+
+This branch adds host-confirmed enrollment to the native Moonlight PC client. Add your Sunshine host by its reachable
+address and select it. If it advertises the `local-v1` desktop approval flow, Moonlight displays a comparison code.
+Compare the code on both screens and choose **Allow** on the host within one minute. The client keeps its own
+identity and pins the approved host certificate, so subsequent connections use the saved pairing.
+
+Hosts that offer traditional GameStream pairing still display the PIN flow. If a host requests local confirmation,
+a rejection, timeout, or certificate change ends that attempt.
+
 Moonlight also has mobile versions for [Android](https://github.com/moonlight-stream/moonlight-android) and [iOS](https://github.com/moonlight-stream/moonlight-ios).
 
 You can follow development on our [Discord server](https://moonlight-stream.org/discord) and help translate Moonlight into your language on [Weblate](https://hosted.weblate.org/projects/moonlight/moonlight-qt/).

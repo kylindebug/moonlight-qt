@@ -584,27 +584,34 @@ public:
           m_Computer(computer),
           m_Pin(pin)
     {
+        connect(this, &PendingPairingTask::pairingPrompt,
+                computerManager, &ComputerManager::pairingPrompt);
         connect(this, &PendingPairingTask::pairingCompleted,
                 computerManager, &ComputerManager::pairingCompleted);
     }
 
 signals:
+    void pairingPrompt(NvComputer* computer, QString code, bool hostApproval);
     void pairingCompleted(NvComputer* computer, QString error);
 
 private:
     void run()
     {
-        NvPairingManager pairingManager(m_Computer);
-
+        bool usesHostApproval = false;
         try {
-           NvPairingManager::PairState result = pairingManager.pair(m_Computer->appVersion, m_Pin, m_Computer->serverCert);
+           NvPairingManager pairingManager(m_Computer);
+           QSslCertificate certificate;
+           const auto result = pairingManager.pair(m_Pin, certificate, [&](const QString& code, bool hostApproval) {
+               usesHostApproval = hostApproval;
+               emit pairingPrompt(m_Computer, code, hostApproval);
+           });
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
                emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."));
                break;
            case NvPairingManager::PairState::FAILED:
-               if (m_Computer->currentGameId != 0) {
+               if (!usesHostApproval && m_Computer->currentGameId != 0) {
                    emit pairingCompleted(m_Computer, tr("You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again."));
                }
                else {
@@ -615,6 +622,10 @@ private:
                emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."));
                break;
            case NvPairingManager::PairState::PAIRED:
+               {
+                   QWriteLocker lock(&m_Computer->lock);
+                   m_Computer->serverCert = std::move(certificate);
+               }
                // Persist the newly pinned server certificate for this host
                m_ComputerManager->saveHost(m_Computer);
 
@@ -622,9 +633,13 @@ private:
                break;
            }
         } catch (const GfeHttpResponseException& e) {
-            emit pairingCompleted(m_Computer, tr("GeForce Experience returned error: %1").arg(e.toQString()));
+            emit pairingCompleted(m_Computer, tr("The host rejected pairing: %1").arg(e.toQString()));
         } catch (const QtNetworkReplyException& e) {
-            emit pairingCompleted(m_Computer, e.toQString());
+            emit pairingCompleted(m_Computer, usesHostApproval && e.getError() == QNetworkReply::TimeoutError
+                ? tr("The host confirmation timed out. Unlock the host desktop and try pairing again.")
+                : e.toQString());
+        } catch (const std::exception&) {
+            emit pairingCompleted(m_Computer, tr("Could not initialize secure pairing."));
         }
     }
 

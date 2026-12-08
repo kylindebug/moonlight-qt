@@ -46,15 +46,18 @@ public:
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
 
 signals:
+    void pairingPrompt(QString code, bool hostApproval);
     void pairingCompleted(QVariant error);
     void connectionTestCompleted(int result, QString blockedPorts);
 
 private slots:
     void handleComputerStateChanged(NvComputer* computer);
 
+    void handlePairingPrompt(NvComputer* computer, QString code, bool hostApproval);
     void handlePairingCompleted(NvComputer* computer, QString error);
 
 private:
+    NvComputer* m_PairingComputer = nullptr;
     QVector<NvComputer*> m_Computers;
     ComputerManager* m_ComputerManager;
 };

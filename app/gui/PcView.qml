@@ -46,7 +46,7 @@ CenteredGridView {
 
     function pairingComplete(error)
     {
-        // Close the PIN dialog
+        pairDialog.pending = false
         pairDialog.close()
 
         // Display a failed dialog if we got an error
@@ -77,6 +77,10 @@ CenteredGridView {
     {
         var model = Qt.createQmlObject('import ComputerModel 1.0; ComputerModel {}', parent, '')
         model.initialize(ComputerManager)
+        model.pairingPrompt.connect(function(code, hostApproval) {
+            pairDialog.code = code
+            pairDialog.hostApproval = hostApproval
+        })
         model.pairingCompleted.connect(pairingComplete)
         model.connectionTestCompleted.connect(testConnectionDialog.connectionTestComplete)
         return model
@@ -232,15 +236,12 @@ CenteredGridView {
                     var appView = component.createObject(stackView, {"computerIndex": index, "objectName": model.name})
                     stackView.push(appView)
                 }
-                else {
-                    var pin = computerModel.generatePinString()
-
-                    // Kick off pairing in the background
-                    computerModel.pairComputer(index, pin)
-
-                    // Display the pairing dialog
-                    pairDialog.pin = pin
+                else if (!pairDialog.pending) {
+                    pairDialog.pending = true
+                    pairDialog.code = ""
+                    pairDialog.hostApproval = false
                     pairDialog.open()
+                    computerModel.pairComputer(index, computerModel.generatePinString())
                 }
             } else if (!model.online) {
                 // Using open() here because it may be activated by keyboard
@@ -290,15 +291,20 @@ CenteredGridView {
 
     NavigableMessageDialog {
         id: pairDialog
-        closePolicy: Popup.CloseOnEscape
+        property bool pending: false
+        property bool hostApproval: false
+        property string code: ""
+        readonly property bool legacyPrompt: code.length > 0 && !hostApproval
+        closePolicy: legacyPrompt ? Popup.CloseOnEscape : Popup.NoAutoClose
+        standardButtons: legacyPrompt ? Dialog.Cancel : Dialog.NoButton
 
-        // don't allow edits to the rest of the window while open
-        property string pin : "0000"
-        text:qsTr("Please enter %1 on your host PC. This dialog will close when pairing is completed.").arg(pin)+"\n\n"+
-             qsTr("If your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.")
-        standardButtons: Dialog.Cancel
-        onRejected: {
-            // FIXME: We should interrupt pairing here
+        text: {
+            if (code.length === 0)
+                return qsTr("Checking how this host accepts new devices…")
+            if (hostApproval)
+                return qsTr("Check that the host shows %1, then select Allow on the host within one minute.").arg(code)
+            return qsTr("Please enter %1 on your host PC. This dialog will close when pairing is completed.").arg(code)
+                   + "\n\n" + qsTr("If your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.")
         }
     }
 

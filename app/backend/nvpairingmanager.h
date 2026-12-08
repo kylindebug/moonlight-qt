@@ -3,6 +3,8 @@
 #include "identitymanager.h"
 #include "nvhttp.h"
 
+#include <functional>
+
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 
@@ -22,14 +24,12 @@ public:
     ~NvPairingManager();
 
     PairState
-    pair(QString appVersion, QString pin, QSslCertificate& serverCert);
+    pair(const QString& pin, QSslCertificate& serverCert,
+         const std::function<void(const QString& code, bool hostApproval)>& showPrompt);
 
 private:
     QByteArray
     generateRandomBytes(int length);
-
-    QByteArray
-    saltPin(const QByteArray& salt, QString pin);
 
     QByteArray
     encrypt(const QByteArray& plaintext, const QByteArray& key);

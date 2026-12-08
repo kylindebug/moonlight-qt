@@ -59,6 +59,16 @@
 <context>
     <name>CliPair</name>
     <message>
+        <location filename="../gui/CliPair.qml" line="13"/>
+        <source>Checking how %1 accepts new devices…</source>
+        <translation>正在检查 %1 采用的设备配对方式……</translation>
+    </message>
+    <message>
+        <location filename="../gui/CliPair.qml" line="15"/>
+        <source>Check that %1 shows %2, then select Allow on the host within one minute.</source>
+        <translation>请确认 %1 上显示的核对码为 %2，然后在一分钟内点击主机上的「允许」（Allow）。</translation>
+    </message>
+    <message>
         <location filename="../gui/CliPair.qml" line="8"/>
         <source>Establishing connection to PC...</source>
         <translation>正在建立与目标计算机的连接...</translation>
@@ -208,6 +218,11 @@
 <context>
     <name>NvHTTP</name>
     <message>
+        <location filename="../backend/nvhttp.cpp" line="591"/>
+        <source>Pairing network request failed.</source>
+        <translation>配对请求发送失败，请检查与主机的网络连接。</translation>
+    </message>
+    <message>
         <location filename="../backend/nvhttp.cpp" line="381"/>
         <source>Missing audio capture device. Reinstalling GeForce Experience should resolve this error.</source>
         <translation>缺少音频捕获设备。重新安装 GeForce Experience 可以解决此错误。</translation>
@@ -215,6 +230,16 @@
 </context>
 <context>
     <name>PcView</name>
+    <message>
+        <location filename="../gui/PcView.qml" line="303"/>
+        <source>Checking how this host accepts new devices…</source>
+        <translation>正在检查此主机采用的设备配对方式……</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="305"/>
+        <source>Check that the host shows %1, then select Allow on the host within one minute.</source>
+        <translation>请确认主机上的核对码为 %1，然后在一分钟内点击「允许」（Allow）。</translation>
+    </message>
     <message>
         <location filename="../gui/PcView.qml" line="21"/>
         <source>Computers</source>
@@ -354,6 +379,21 @@
 <context>
     <name>PendingPairingTask</name>
     <message>
+        <location filename="../backend/computermanager.cpp" line="636"/>
+        <source>The host rejected pairing: %1</source>
+        <translation>主机拒绝了配对（%1）。</translation>
+    </message>
+    <message>
+        <location filename="../backend/computermanager.cpp" line="639"/>
+        <source>The host confirmation timed out. Unlock the host desktop and try pairing again.</source>
+        <translation>主机确认超时。请解锁主机桌面并重新发起配对。</translation>
+    </message>
+    <message>
+        <location filename="../backend/computermanager.cpp" line="642"/>
+        <source>Could not initialize secure pairing.</source>
+        <translation>无法初始化安全配对。</translation>
+    </message>
+    <message>
         <location filename="../backend/computermanager.cpp" line="604"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>来自电脑的密码不匹配。请再试一次。</translation>
@@ -389,6 +429,26 @@
 </context>
 <context>
     <name>QObject</name>
+    <message>
+        <location filename="../backend/nvpairingmanager.cpp" line="214"/>
+        <source>The host did not provide a valid pairing protocol version.</source>
+        <translation>主机未提供有效的配对协议版本。</translation>
+    </message>
+    <message>
+        <location filename="../backend/nvpairingmanager.cpp" line="244"/>
+        <source>The host gave invalid device approval information.</source>
+        <translation>主机返回的设备确认信息无效。</translation>
+    </message>
+    <message>
+        <location filename="../backend/nvpairingmanager.cpp" line="291"/>
+        <source>The host certificate changed during device approval.</source>
+        <translation>主机证书在设备确认过程中发生变化。</translation>
+    </message>
+    <message>
+        <location filename="../backend/nvpairingmanager.cpp" line="298"/>
+        <source>The device approval response did not match this client.</source>
+        <translation>这条设备确认响应与当前客户端不匹配。</translation>
+    </message>
     <message>
         <location filename="../cli/pair.cpp" line="80"/>
         <source>%1 is already paired</source>

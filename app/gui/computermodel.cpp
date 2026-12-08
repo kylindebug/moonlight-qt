@@ -10,6 +10,8 @@ void ComputerModel::initialize(ComputerManager* computerManager)
     m_ComputerManager = computerManager;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &ComputerModel::handleComputerStateChanged);
+    connect(m_ComputerManager, &ComputerManager::pairingPrompt,
+            this, &ComputerModel::handlePairingPrompt);
     connect(m_ComputerManager, &ComputerManager::pairingCompleted,
             this, &ComputerModel::handlePairingCompleted);
 
@@ -217,12 +219,25 @@ void ComputerModel::pairComputer(int computerIndex, QString pin)
 {
     Q_ASSERT(computerIndex < m_Computers.count());
 
-    m_ComputerManager->pairHost(m_Computers[computerIndex], pin);
+    if (!m_PairingComputer) {
+        m_PairingComputer = m_Computers[computerIndex];
+        m_ComputerManager->pairHost(m_PairingComputer, pin);
+    }
 }
 
-void ComputerModel::handlePairingCompleted(NvComputer*, QString error)
+void ComputerModel::handlePairingPrompt(NvComputer* computer, QString code, bool hostApproval)
 {
-    emit pairingCompleted(error.isEmpty() ? QVariant() : error);
+    if (m_PairingComputer == computer) {
+        emit pairingPrompt(code, hostApproval);
+    }
+}
+
+void ComputerModel::handlePairingCompleted(NvComputer* computer, QString error)
+{
+    if (m_PairingComputer == computer) {
+        m_PairingComputer = nullptr;
+        emit pairingCompleted(error.isEmpty() ? QVariant() : error);
+    }
 }
 
 void ComputerModel::handleComputerStateChanged(NvComputer* computer)

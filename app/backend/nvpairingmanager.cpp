@@ -1,15 +1,20 @@
 #include "nvpairingmanager.h"
+#include "hostapproval.h"
 #include "utils.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 
 #define REQUEST_TIMEOUT_MS 5000
+#define HOST_APPROVAL_TIMEOUT_MS 75000
+#define LEGACY_PAIRING_TIMEOUT_MS 120000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
     m_Http(computer)
@@ -46,9 +51,11 @@ NvPairingManager::~NvPairingManager()
 QByteArray
 NvPairingManager::generateRandomBytes(int length)
 {
-    char* data = static_cast<char*>(alloca(length));
-    RAND_bytes(reinterpret_cast<unsigned char*>(data), length);
-    return QByteArray(data, length);
+    QByteArray data(length, '\0');
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(data.data()), length) != 1) {
+        throw std::runtime_error("Could not generate random pairing data");
+    }
+    return data;
 }
 
 QByteArray
@@ -197,16 +204,18 @@ NvPairingManager::signMessage(const QByteArray& message)
     return signature;
 }
 
-QByteArray
-NvPairingManager::saltPin(const QByteArray& salt, QString pin)
-{
-    return QByteArray().append(salt).append(pin.toUtf8());
-}
-
 NvPairingManager::PairState
-NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverCert)
+NvPairingManager::pair(const QString& pin, QSslCertificate& serverCert,
+                       const std::function<void(const QString&, bool)>& showPrompt)
 {
-    int serverMajorVersion = NvHTTP::parseQuad(appVersion).at(0);
+    const auto serverInfo = m_Http.getServerInfo(NvHTTP::NVLL_NONE);
+    const auto version = NvHTTP::parseQuad(NvHTTP::getXmlString(serverInfo, "appversion"));
+    if (version.isEmpty()) {
+        throw GfeHttpResponseException(400, QObject::tr("The host did not provide a valid pairing protocol version."));
+    }
+    const int serverMajorVersion = version.first();
+    const auto hostFingerprint = NvHTTP::getXmlString(serverInfo, "DesktopApprovalSHA256").toLatin1();
+    const bool hostApproval = !hostFingerprint.isEmpty();
     qInfo() << "Pairing with server generation:" << serverMajorVersion;
 
     QCryptographicHash::Algorithm hashAlgo;
@@ -224,17 +233,36 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         hashLength = 20;
     }
 
-    QByteArray salt = generateRandomBytes(16);
-    QByteArray saltedPin = saltPin(salt, pin);
+    const auto salt = generateRandomBytes(16);
+    const auto clientCertificate = IdentityManager::get()->getCertificate();
+    QString parameters = QStringLiteral("devicename=roth&updateState=1&");
+    QString initial = QStringLiteral("phrase=getservercert&salt=") + QString::fromLatin1(salt.toHex().toUpper()) +
+                      QStringLiteral("&clientcert=") + QString::fromLatin1(clientCertificate.toHex().toUpper());
+    if (hostApproval) {
+        const auto code = HostApproval::comparisonCode(QSslCertificate(clientCertificate), hostFingerprint, salt);
+        if (serverMajorVersion < 7 || code.isEmpty()) {
+            throw GfeHttpResponseException(400, QObject::tr("The host gave invalid device approval information."));
+        }
+        parameters += QStringLiteral("approvalSession=") + QString::fromLatin1(generateRandomBytes(16).toHex().toUpper()) + '&';
+        initial += QStringLiteral("&approval=local-v1&device=Moonlight-Qt");
+        showPrompt(code, true);
+    }
+    else {
+        showPrompt(pin, false);
+    }
 
-    QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).constData();
-    aesKey.truncate(16);
-
-    QString getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                    "pair",
-                                                    "devicename=roth&updateState=1&phrase=getservercert&salt=" +
-                                                    salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
-                                                    0);
+    const auto sendPairing = [&](const QUrl& base, const QString& arguments, int timeout) {
+        return m_Http.openConnectionToString(base, QStringLiteral("pair"), parameters + arguments,
+                                             timeout, NvHTTP::NVLL_NONE);
+    };
+    const auto clearLegacyPairing = [&]() {
+        if (!hostApproval) {
+            m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, QStringLiteral("unpair"), nullptr,
+                                          REQUEST_TIMEOUT_MS, NvHTTP::NVLL_NONE);
+        }
+    };
+    const auto getCert = sendPairing(m_Http.m_BaseUrlHttp, initial,
+                                    hostApproval ? HOST_APPROVAL_TIMEOUT_MS : LEGACY_PAIRING_TIMEOUT_MS);
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")
     {
@@ -245,18 +273,41 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     QByteArray serverCertStr = NvHTTP::getXmlStringFromHex(getCert, "plaincert");
     if (serverCertStr.isEmpty()) {
         qCritical() << "Server likely already pairing";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::ALREADY_IN_PROGRESS;
     }
 
     QSslCertificate unverifiedServerCert = QSslCertificate(serverCertStr);
     if (unverifiedServerCert.isNull()) {
-        Q_ASSERT(!unverifiedServerCert.isNull());
-
         qCritical() << "Failed to parse plaincert";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
+
+    QCryptographicHash keyHash(hashAlgo);
+    keyHash.addData(salt);
+    if (hostApproval) {
+        if (unverifiedServerCert.digest(QCryptographicHash::Sha256).toHex().toUpper() != hostFingerprint) {
+            throw GfeHttpResponseException(401, QObject::tr("The host certificate changed during device approval."));
+        }
+        const auto envelope = NvHTTP::getXmlString(getCert, "approvalEnvelope").toLatin1();
+        if (envelope.size() != 2 * EVP_PKEY_size(m_PrivateKey) ||
+            !std::all_of(envelope.cbegin(), envelope.cend(), [](char digit) {
+                return (digit >= '0' && digit <= '9') || (digit >= 'A' && digit <= 'F');
+            })) {
+            throw GfeHttpResponseException(400, QObject::tr("The device approval response did not match this client."));
+        }
+        auto secret = HostApproval::openEnvelope(m_PrivateKey, QByteArray::fromHex(envelope));
+        if (secret.isEmpty()) {
+            throw GfeHttpResponseException(400, QObject::tr("The device approval response did not match this client."));
+        }
+        keyHash.addData(secret);
+        OPENSSL_cleanse(secret.data(), secret.size());
+    }
+    else {
+        keyHash.addData(pin.toUtf8());
+    }
+    const auto aesKey = keyHash.result().left(16);
 
     // Pin this cert for TLS until pairing is complete. If successful, we will propagate
     // the cert into the NvComputer object and persist it.
@@ -264,23 +315,26 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
 
     QByteArray randomChallenge = generateRandomBytes(16);
     QByteArray encryptedChallenge = encrypt(randomChallenge, aesKey);
-    QString challengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                         "pair",
-                                                         "devicename=roth&updateState=1&clientchallenge=" +
-                                                         encryptedChallenge.toHex(),
-                                                         REQUEST_TIMEOUT_MS);
+    const auto challengeXml = sendPairing(m_Http.m_BaseUrlHttp,
+                                          QStringLiteral("clientchallenge=") + QString::fromLatin1(encryptedChallenge.toHex()),
+                                          REQUEST_TIMEOUT_MS);
     NvHTTP::verifyResponseStatus(challengeXml);
     if (NvHTTP::getXmlString(challengeXml, "paired") != "1")
     {
         qCritical() << "Failed pairing at stage #2";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
-    QByteArray challengeResponseData = decrypt(m_Http.getXmlStringFromHex(challengeXml, "challengeresponse"), aesKey);
-    if (challengeResponseData.size() < hashLength) {
+    const auto challengeCiphertext = NvHTTP::getXmlStringFromHex(challengeXml, "challengeresponse");
+    if (challengeCiphertext.size() % 16 != 0 || (hostApproval && challengeCiphertext.size() != 48)) {
+        clearLegacyPairing();
+        return PairState::FAILED;
+    }
+    QByteArray challengeResponseData = decrypt(challengeCiphertext, aesKey);
+    if (challengeResponseData.size() < hashLength + 16) {
         qCritical() << "Invalid challengeresponse at stage #2";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
@@ -295,23 +349,21 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     QByteArray paddedHash = QCryptographicHash::hash(challengeResponse, hashAlgo);
     paddedHash.resize(32);
     QByteArray encryptedChallengeResponseHash = encrypt(paddedHash, aesKey);
-    QString respXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                    "pair",
-                                                    "devicename=roth&updateState=1&serverchallengeresp=" +
-                                                    encryptedChallengeResponseHash.toHex(),
-                                                    REQUEST_TIMEOUT_MS);
+    const auto respXml = sendPairing(m_Http.m_BaseUrlHttp,
+                                     QStringLiteral("serverchallengeresp=") + QString::fromLatin1(encryptedChallengeResponseHash.toHex()),
+                                     REQUEST_TIMEOUT_MS);
     NvHTTP::verifyResponseStatus(respXml);
     if (NvHTTP::getXmlString(respXml, "paired") != "1")
     {
         qCritical() << "Failed pairing at stage #3";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
     QByteArray pairingSecret = NvHTTP::getXmlStringFromHex(respXml, "pairingsecret");
     if (pairingSecret.size() <= 16) {
         qCritical() << "Invalid pairingsecret at stage #3";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
@@ -323,7 +375,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                          serverCertStr))
     {
         qCritical() << "MITM detected";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
@@ -333,37 +385,32 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     expectedResponseData.append(serverSecret);
     if (QCryptographicHash::hash(expectedResponseData, hashAlgo) != serverResponse)
     {
-        qCritical() << "Incorrect PIN";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
-        return PairState::PIN_WRONG;
+        qCritical() << "Pairing challenge did not match";
+        clearLegacyPairing();
+        return hostApproval ? PairState::FAILED : PairState::PIN_WRONG;
     }
 
     QByteArray clientPairingSecret;
     clientPairingSecret.append(clientSecretData);
     clientPairingSecret.append(signMessage(clientSecretData));
 
-    QString secretRespXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                          "pair",
-                                                          "devicename=roth&updateState=1&clientpairingsecret=" +
-                                                          clientPairingSecret.toHex(),
-                                                          REQUEST_TIMEOUT_MS);
+    const auto secretRespXml = sendPairing(m_Http.m_BaseUrlHttp,
+                                           QStringLiteral("clientpairingsecret=") + QString::fromLatin1(clientPairingSecret.toHex()),
+                                           REQUEST_TIMEOUT_MS);
     NvHTTP::verifyResponseStatus(secretRespXml);
     if (NvHTTP::getXmlString(secretRespXml, "paired") != "1")
     {
         qCritical() << "Failed pairing at stage #4";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 
-    QString pairChallengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttps,
-                                                             "pair",
-                                                             "devicename=roth&updateState=1&phrase=pairchallenge",
-                                                             REQUEST_TIMEOUT_MS);
+    const auto pairChallengeXml = sendPairing(m_Http.m_BaseUrlHttps, QStringLiteral("phrase=pairchallenge"), REQUEST_TIMEOUT_MS);
     NvHTTP::verifyResponseStatus(pairChallengeXml);
     if (NvHTTP::getXmlString(pairChallengeXml, "paired") != "1")
     {
         qCritical() << "Failed pairing at stage #5";
-        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        clearLegacyPairing();
         return PairState::FAILED;
     }
 

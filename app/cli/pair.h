@@ -28,13 +28,14 @@ public:
 
 signals:
     void searchingComputer();
-    void pairing(QString pcName, QString pin);
+    void pairing(QString pcName, QString code, bool hostApproval);
     void failed(QString text);
     void success();
 
 private slots:
     void onComputerFound(NvComputer *computer);
     void onPairingCompleted(NvComputer *computer, QString error);
+    void onPairingPrompt(NvComputer *computer, QString code, bool hostApproval);
     void onTimeout();
 
 private:

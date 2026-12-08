@@ -54,6 +54,8 @@ public:
             if (m_State == StateInit) {
                 m_State = StateSeekComputer;
                 m_ComputerManager = event.computerManager;
+                q->connect(m_ComputerManager, &ComputerManager::pairingPrompt,
+                           q, &Launcher::onPairingPrompt);
                 q->connect(m_ComputerManager, &ComputerManager::pairingCompleted,
                            q, &Launcher::onPairingCompleted);
 
@@ -84,14 +86,15 @@ public:
                     Q_ASSERT(!m_PredefinedPin.isEmpty());
 
                     m_State = StatePairing;
+                    m_Computer = event.computer;
+                    emit q->pairing(event.computer->name, QString(), false);
                     m_ComputerManager->pairHost(event.computer, m_PredefinedPin);
-                    emit q->pairing(event.computer->name, m_PredefinedPin);
                 }
             }
             break;
         // Occurs when pairing operation completes
         case Event::PairingCompleted:
-            if (m_State == StatePairing) {
+            if (m_State == StatePairing && m_Computer == event.computer) {
                 if (event.errorMessage.isEmpty()) {
                     m_State = StateComplete;
                     emit q->success();
@@ -117,7 +120,7 @@ public:
     QString m_PredefinedPin;
     ComputerManager *m_ComputerManager;
     ComputerSeeker *m_ComputerSeeker;
-    NvComputer *m_Computer;
+    NvComputer *m_Computer = nullptr;
     State m_State;
     QTimer *m_TimeoutTimer;
 };
@@ -176,6 +179,14 @@ void Launcher::onPairingCompleted(NvComputer* computer, QString error)
     event.computer = computer;
     event.errorMessage = error;
     d->handleEvent(event);
+}
+
+void Launcher::onPairingPrompt(NvComputer* computer, QString code, bool hostApproval)
+{
+    Q_D(Launcher);
+    if (d->m_State == StatePairing && d->m_Computer == computer) {
+        emit pairing(computer->name, code, hostApproval);
+    }
 }
 
 }

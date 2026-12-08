@@ -500,7 +500,15 @@ NvHTTP::openConnection(QUrl baseUrl,
     QNetworkRequest request(url);
 
     // Add our client certificate
-    request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    auto sslConfig = IdentityManager::get()->getSslConfig();
+    const auto pinnedCert = baseUrl.scheme() == QStringLiteral("https") ? m_ServerCert : QSslCertificate();
+    if (!pinnedCert.isNull()) {
+        sslConfig.setCaCertificates({pinnedCert});
+    }
+    request.setSslConfiguration(sslConfig);
+    if (!pinnedCert.isNull() || command == QStringLiteral("pair")) {
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
@@ -516,6 +524,15 @@ NvHTTP::openConnection(QUrl baseUrl,
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
     QNetworkReply* reply = m_Nam->get(request);
+    bool certificateMismatch = false;
+    if (!pinnedCert.isNull()) {
+        connect(reply, &QNetworkReply::encrypted, reply, [&]() {
+            if (reply->sslConfiguration().peerCertificate() != pinnedCert) {
+                certificateMismatch = true;
+                reply->abort();
+            }
+        });
+    }
 
     // Run the request with a timeout if requested
     QEventLoop loop;
@@ -544,6 +561,12 @@ NvHTTP::openConnection(QUrl baseUrl,
 #endif
     disconnect(sslErrorsConnection);
 
+    if (certificateMismatch || (!pinnedCert.isNull() && reply->error() == QNetworkReply::NoError &&
+                                reply->sslConfiguration().peerCertificate() != pinnedCert)) {
+        delete reply;
+        throw GfeHttpResponseException(401, QStringLiteral("Server certificate mismatch"));
+    }
+
     // Handle error
     if (reply->error() != QNetworkReply::NoError)
     {
@@ -564,7 +587,8 @@ NvHTTP::openConnection(QUrl baseUrl,
             throw exception;
         }
         else {
-            QtNetworkReplyException exception(reply->error(), reply->errorString());
+            QtNetworkReplyException exception(reply->error(), command == QStringLiteral("pair")
+                ? tr("Pairing network request failed.") : reply->errorString());
             delete reply;
             throw exception;
         }
